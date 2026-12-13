@@ -99,6 +99,16 @@ class TermFixerOptions(unittest.TestCase):
     def test_repeated_spaces_are_collapsed(self):
         self.assertEqual(engine.apply_fixes("و  دوكر"), "و Docker")
 
+    def test_voice_formatting_commands_and_studio_terms(self):
+        self.assertEqual(
+            engine.apply_fixes("افتح فايرفوكس سطر جديد وشغل ان ايت ان مع انفيديا"),
+            "افتح Firefox\nوشغل n8n مع NVIDIA",
+        )
+        self.assertEqual(
+            engine.apply_fixes("بدي الكود بالانجلش على اي اس بي كونفج"),
+            "بدي الكود ب English على ISPConfig",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

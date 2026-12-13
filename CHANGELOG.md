@@ -2,6 +2,43 @@
 
 All notable changes to this project are documented here.
 
+## 2.4.0 – 2026-12-14 (Studio Edition)
+
+### Added
+- **Full-Width Per-Session Ghost Preview Bar & VU Meter:** Shows live interim speech transcription above the composer with a 5-bar real-time audio level meter, live timer, and quick Stop control — strictly isolated per OpenCode session.
+- **Voice Studio Pill (`Hybrid · AR+EN` / `Studio`):** Interactive selector next to the Voice button allowing one-click switching between **Hybrid (Google Live + Local Whisper)**, **Google Live**, and **Local Whisper**, plus **Language** (`Auto AR+EN`, `Arabic`, `English`), **Auto-Send**, and **1-Click Undo**.
+- **Hardware Auto-Detection & Auto-Installer (`detect_hardware`, `pick_whisper_profile`):** Automatically inspects the user's GPU/VRAM (RTX/CUDA vs CPU-only) and installs missing Whisper packages when `whisper` mode is selected.
+- **Pre-Roll Audio Ring Buffer (`LIVE_PRE_ROLL_CHUNKS = 10`) & `__STATUS_RECORDING__`:** Captures audio right before the stream-ready signal so the first words of speech are never clipped.
+- **Voice Formatting Commands & Expanded Tech Dictionary:** Spoken commands like `سطر جديد` / `new line`, `فقرة جديدة` / `new paragraph`, and expanded Arabic-accented English tech term normalization.
+- **Prompt Context Stitching (`EXISTING_PROMPT_CONTEXT`):** Sends existing composer text as context so phonetic/logical correction stitches seamlessly with what you already typed.
+- **Web Audio Ready/Done Chimes:** Subtle audio cues when recording starts and finishes.
+
+### Changed
+- Reduced `NO_SPEECH_GIVE_UP` to `8.0 s` for faster feedback on muted microphones.
+
+## 2.3.1 – 2026-12-07
+
+### Fixed
+
+- A thinking pause in the middle of a sentence no longer ends the dictation.
+  The silence tolerated before the microphone is closed now grows with what
+  has already been said (`PATIENCE_BASE`, `PATIENCE_PER_SECOND`,
+  `PATIENCE_EXTRA_MAX`), instead of being a fixed 1.2 s on top of
+  `silenceSeconds`. Measured before: 1.5, 2.0 and 2.5 s pauses kept the whole
+  sentence, a 3.0 s pause sent only 2.08 s of 4 s of speech to the recognizer
+  and the rest was never captured. After: 3.0 and 3.5 s pauses keep the whole
+  sentence, and a long dictation tolerates 4.5 s (covered by
+  `tests/test_patience.py`).
+- A microphone that delivers nothing answers `NO_SPEECH` after 12 s of
+  absolute silence (`NO_SPEECH_GIVE_UP`) instead of holding the user for the
+  whole recording timeout (90 s by default). A muted Windows input device is
+  the usual reason; `python scripts/engine.py --action doctor` lists the
+  devices it would use.
+- A contextual correction that drops a large part of the transcript (a
+  summary, or a reply cut off after valid JSON) is rejected by
+  `parseCorrection`, so half a sentence can no longer be inserted in place of
+  the whole one.
+
 ## 2.3.0 — 2026-11-21
 
 ### Added

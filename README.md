@@ -1,22 +1,28 @@
 # OpenCode Voice Prompt 🎙️
 
+[![Version](https://img.shields.io/badge/Version-2.4.0%20Studio-blue.svg)](CHANGELOG.md)
 [![CI](https://github.com/haouat-M/opencode-voice-prompt/actions/workflows/ci.yml/badge.svg)](https://github.com/haouat-M/opencode-voice-prompt/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![OpenCode Plugin](https://img.shields.io/badge/OpenCode-Plugin-green.svg)](https://opencode.ai)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20(tested)-lightgrey.svg)]()
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10+-yellow.svg)](https://www.python.org/)
 
-Hands-free voice dictation for **OpenCode Desktop**. The microphone control
-lives inside the OpenCode window, right above the prompt composer, and the
-transcribed text is written straight into the prompt you are writing — no
-clipboard, no separate window, no pasting.
+Hands-free **Studio Edition** voice dictation for **OpenCode Desktop**. The microphone control and **Voice Studio pill** (`Hybrid · AR+EN`) live inside the OpenCode window right above the prompt composer, with a **full-width live Ghost Preview Bar**, real-time 5-bar VU meter, and automatic GPU/CPU hardware adaptation.
 
-It ships Arabic/multilingual speech-to-text and automatic spoken developer-term
-conversion (`Docker`, `GitHub`, `Python`, `React`, …).
+It ships **Hybrid (Google Live + Local `faster-whisper`)** Arabic/multilingual speech-to-text, pre-roll audio buffering so the first words are never clipped, voice formatting commands, and automatic spoken developer-term conversion (`Docker`, `GitHub`, `Python`, `React`, …).
 
-**بالعربي:** زر الميكروفون يظهر داخل نافذة OpenCode فوق خانة الكتابة. اضغطه،
-تكلّم، ثم اسكت ثانيتين — يظهر النص في نفس الخانة. أول تشغيل ينصّب مكتبات
-بايثون تلقائياً.
+**بالعربي (الإصدار 2.4.0 Studio):** زر الميكروفون وزر **Voice Studio (`Hybrid · AR+EN`)** يظهران داخل نافذة OpenCode فوق خانة الكتابة مع **شريط معاينة حي بعرض الخانة بالكامل** ومؤشر صوت، ودعم هجين (Google Live + Whisper محلي) يتكيّف تلقائياً مع كرت الشاشة أو المعالج في أي جهاز، مع حفظ بداية الكلام دون قص وتصحيح سياقي عربي/إنجليزي.
+
+---
+
+## 🆕 What's New in v2.4.0 (Studio Edition)
+
+- 🎛️ **Voice Studio Pill (`Hybrid · AR+EN`):** Switch modes on the fly (**Hybrid**, **Google Live**, or **Local Whisper**), pick language (**Auto AR+EN**, **Arabic**, **English**), toggle **Auto-Send**, or trigger **1-Click Undo** after insertion.
+- 👻 **Full-Width Per-Session Ghost Preview Bar & 5-Bar VU Meter:** Watch live interim words appear across the full composer width while speaking, strictly isolated per OpenCode session.
+- 🖥️ **Hardware Auto-Detection & Auto-Installer:** Automatically detects your GPU/VRAM (CUDA) or CPU-only hardware (`detect_hardware` / `pick_whisper_profile`) and installs missing Whisper packages when `Local Whisper` mode is selected.
+- ⏪ **Pre-Roll Audio Buffer (`LIVE_PRE_ROLL_CHUNKS = 10`):** Captures audio right before the stream-ready signal (`__STATUS_RECORDING__`) so opening words are never cut off.
+- 🗣️ **Voice Formatting Commands & Context Stitching:** Say `سطر جديد` / `new line` or `فقرة جديدة` / `new paragraph`, and stitch new dictation seamlessly onto text already in the prompt (`EXISTING_PROMPT_CONTEXT`).
+- 🔔 **Web Audio Ready/Done Chimes:** Subtle audio feedback when the mic opens and when dictation completes.
 
 ---
 

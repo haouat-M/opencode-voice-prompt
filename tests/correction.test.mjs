@@ -36,3 +36,9 @@ test("rejects missing, empty, malformed and runaway replies", () => {
   assert.equal(parseCorrection('{"text":""}', "original"), "");
   assert.equal(parseCorrection('{"text":"' + "x".repeat(500) + '"}', "short"), "");
 });
+
+test("carries EXISTING_PROMPT_CONTEXT for seamless sentence stitching", () => {
+  const prompt = buildCorrectionPrompt("على السيرفر التاني", [], "اربط الدوكر");
+  assert.match(prompt, /EXISTING_PROMPT_CONTEXT/);
+  assert.match(prompt, /اربط الدوكر/);
+});

@@ -19,8 +19,11 @@ import argparse
 import importlib.util
 import io
 import json
+import os
 import queue
 import re
+import site
+import subprocess
 import sys
 import threading
 import time
@@ -46,6 +49,8 @@ if sys.platform == "win32":
 
 JSON_START = "__JSON_START__"
 JSON_END = "__JSON_END__"
+PROGRESS_START = "__PROGRESS_START__"
+PROGRESS_END = "__PROGRESS_END__"
 
 
 def emit(payload):
@@ -54,6 +59,17 @@ def emit(payload):
         JSON_START + json.dumps(payload, ensure_ascii=False) + JSON_END,
         flush=True,
     )
+
+
+def emit_progress(payload):
+    """Stream live recording telemetry (RMS, elapsed, partial text) to Node."""
+    try:
+        print(
+            PROGRESS_START + json.dumps(payload, ensure_ascii=False) + PROGRESS_END,
+            flush=True,
+        )
+    except Exception:
+        pass
 
 
 # ---------------------------------------------------------------------------
@@ -138,7 +154,7 @@ STRONG_TERMS = [
     (r"سوبابيس|سوبا بيز", "Supabase"),
     (r"فايربيس|فاير بيس", "Firebase"),
 
-    # Web servers & infrastructure
+    # Web servers, security & daily developer workflow
     (r"اباتشي|أباتشي", "Apache"),
     (r"انجكس|انجن اكس|إنجن إكس|انجنكس|انجينكس", "Nginx"),
     (r"سيرفر|سيرفرات", "server"),
@@ -151,6 +167,44 @@ STRONG_TERMS = [
     (r"ريفاكتور|ريفاكتورينج", "refactor"),
     (r"ديباج|ديباجينج|ديبوق", "debug"),
     (r"تيرمنال|الترمينال|تيرمينال", "terminal"),
+    (r"انجلش|إنجلش|بالانجلش|بالإنجلش", "English"),
+    (r"اوبن كيلو|أوبن كيلو", "OpenKilo"),
+    (r"انفيديا|إنفيديا", "NVIDIA"),
+    (r"نيموترون", "Nemotron"),
+    (r"كوين تو بوينت فايف|كوين", "Qwen"),
+    (r"ويسبر|وسبر", "Whisper"),
+    (r"اي اس بي كونفج|اي اس بي كونفيج|إي إس بي كونفج", "ISPConfig"),
+    (r"كلاود فلير|كلاودفلير", "Cloudflare"),
+    (r"بورك بن|بوركبون", "Porkbun"),
+    (r"اوراكل|أوراكل", "Oracle"),
+    (r"اوبونتو|أوبونتو", "Ubuntu"),
+    (r"بوست فيكس|بوستفيكس", "Postfix"),
+    (r"دوفكوت|دوف كوت", "Dovecot"),
+    (r"راوند كيوب|راوندكيوب", "Roundcube"),
+    (r"بي اتش بي ماي ادمن|بي إتش بي ماي أدمن", "phpMyAdmin"),
+    (r"فيل تو بان|فايل تو بان", "Fail2ban"),
+    (r"يو اف دبليو", "UFW"),
+    (r"اي بي تيبلز|آي بي تيبلز", "iptables"),
+    (r"لوج روتيت|لوغ روتيت", "logrotate"),
+    (r"كرون جوب|كرون تاب", "cron job"),
+    (r"اس اس اتش|إس إس إتش", "SSH"),
+    (r"اس اس ال|إس إس إل", "SSL"),
+    (r"دي ان اس|دي إن إس", "DNS"),
+    (r"فايرفوكس|فاير فوكس", "Firefox"),
+    (r"جوجل كروم|غوغل كروم", "Google Chrome"),
+    (r"بلاي رايت", "Playwright"),
+    (r"الكترون|إلكترون", "Electron"),
+    (r"كودا", "CUDA"),
+    (r"في رام", "VRAM"),
+    (r"ار تي اكس|آر تي إكس", "RTX"),
+    (r"بلاج ان|بلاغ ان|بلاجن|بلجن", "plugin"),
+    (r"ريكوردر|الريكوردر", "recorder"),
+    (r"بليس هولدر|بلايس هولدر", "placeholder"),
+    (r"ساب ايجنت|سب ايجنت", "subagent"),
+    (r"ورك فلو|وورك فلو", "workflow"),
+    (r"ان ايت ان|إن إيت إن", "n8n"),
+    (r"داتابيز|داتا بيز", "database"),
+    (r"باسورد|باسوورد", "password"),
 ]
 
 # How many characters may separate an ambiguous word from a confidently
@@ -223,6 +277,28 @@ def _near(match, spans, window=AMBIGUOUS_CONTEXT_CHARS):
     return False
 
 
+VOICE_COMMANDS = [
+    (re.compile(r"\s*(?:فقرة جديدة|فقره جديده|new paragraph)\s*", re.IGNORECASE), "\n\n"),
+    (re.compile(r"\s*(?:سطر جديد|انزل سطر|new line|newline)\s*", re.IGNORECASE), "\n"),
+    (re.compile(r"\s+(?:نقطتين فوق بعض|نقطتان رأسيتان)\s*", re.IGNORECASE), ": "),
+    (re.compile(r"\s+(?:علامة استفهام|علامه استفهام)\s*", re.IGNORECASE), "؟ "),
+    (re.compile(r"\s+(?:question mark)\s*", re.IGNORECASE), "? "),
+    (re.compile(r"\s+(?:علامة تعجب|علامه تعجب|exclamation mark)\s*", re.IGNORECASE), "! "),
+]
+
+
+def apply_voice_commands(text):
+    """Turn spoken formatting cues ('سطر جديد', 'new line', etc.) into symbols."""
+    if not text:
+        return ""
+    out = text
+    for rx, rep in VOICE_COMMANDS:
+        out = rx.sub(rep, out)
+    # Clean spaces around newlines while keeping intentional line breaks
+    out = re.sub(r"[ \t]*\n[ \t]*", "\n", out)
+    return out.strip()
+
+
 def apply_fixes(text, custom_fixes=None, auto_fix=True):
     """Rewrite spoken developer terms into their English spelling.
 
@@ -265,8 +341,12 @@ def apply_fixes(text, custom_fixes=None, auto_fix=True):
     for pattern, repl in rules:
         text = pattern.sub(repl, text)
 
-    # A preserved spoken prefix (و / ب / ل) can leave a double space.
-    return re.sub(r"[ \t]{2,}", " ", text).strip()
+    if auto_fix:
+        text = apply_voice_commands(text)
+
+    # A preserved spoken prefix (و / ب / ل) can leave a double space (preserve \n).
+    text = re.sub(r"[ \t]{2,}", " ", text)
+    return "\n".join(line.strip() for line in text.split("\n")).strip()
 
 
 # ---------------------------------------------------------------------------
@@ -278,6 +358,7 @@ SILENCE_THRESHOLD = 0.014
 NOISE_FLOOR = 0.01
 MIN_SPEECH_SECONDS = 0.3
 PRE_ROLL_CHUNKS = 4
+LIVE_PRE_ROLL_CHUNKS = 10  # ~0.64s live mic pre-buffer so first syllables are never clipped
 # Silence kept after the last spoken chunk: enough to finish a trailing
 # consonant, without uploading seconds of dead air to the recognizer.
 POST_ROLL_CHUNKS = 4
@@ -298,6 +379,7 @@ SPECULATE_WAIT_STEP = 0.3  # added per discarded guess (this speaker pauses a lo
 SPECULATE_WAIT_MAX = 2.0  # upper bound for that extra silence
 SPECULATE_UNFINISHED = 0.6  # extra silence when the guessed text ends mid-phrase
 SPECULATE_LIMIT = 6  # guesses per recording (protects the free speech service)
+NO_SPEECH_GIVE_UP = 8.0  # stop early on a muted mic instead of hanging until timeout
 
 # Words that cannot end a sentence in practice: if the guess stops on one of
 # them, the speaker was pausing in the middle of a phrase.
@@ -394,7 +476,15 @@ def _read_stdin(stop_event):
         pass
 
 
-def audio_to_wav(np, chunks, rate, first_speech_index, last_speech_index):
+def audio_to_wav(
+    np,
+    chunks,
+    rate,
+    first_speech_index,
+    last_speech_index,
+    pre_roll=PRE_ROLL_CHUNKS,
+    post_roll=POST_ROLL_CHUNKS,
+):
     """Trim dead air at both ends and pack the audio into an in-memory WAV.
 
     A short pre-roll is kept so the first syllable is not clipped, and the
@@ -402,9 +492,9 @@ def audio_to_wav(np, chunks, rate, first_speech_index, last_speech_index):
     smaller upload and slightly faster recognition.
     """
     if last_speech_index is not None:
-        chunks = chunks[: last_speech_index + POST_ROLL_CHUNKS + 1]
+        chunks = chunks[: last_speech_index + post_roll + 1]
     if first_speech_index is not None:
-        chunks = chunks[max(0, first_speech_index - PRE_ROLL_CHUNKS) :]
+        chunks = chunks[max(0, first_speech_index - pre_roll) :]
 
     audio = np.concatenate(chunks, axis=0)
     int16_audio = (np.clip(audio, -1.0, 1.0) * 32767).astype(np.int16)
@@ -434,6 +524,162 @@ def sentence_looks_unfinished(text):
     return words[-1].casefold() in UNFINISHED_WORDS
 
 
+_WHISPER_CACHE = {"model": None, "backend": None}
+_HW_CACHE = None
+
+
+def detect_hardware():
+    """Detect NVIDIA GPU + VRAM (via nvidia-smi) and faster-whisper / CUDA wheel state."""
+    global _HW_CACHE
+    if _HW_CACHE is not None:
+        return _HW_CACHE
+
+    gpu_name = ""
+    vram_mb = 0
+    try:
+        out = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=3,
+        ).strip()
+        if out:
+            first_line = out.splitlines()[0]
+            parts = [p.strip() for p in first_line.split(",")]
+            if len(parts) >= 2:
+                gpu_name = parts[0]
+                vram_mb = int(float(parts[1]))
+    except Exception:
+        pass
+
+    has_nvidia = bool(gpu_name and vram_mb > 0)
+    has_faster_whisper = importlib.util.find_spec("faster_whisper") is not None
+
+    has_cuda_wheels = False
+    if has_nvidia:
+        if sys.platform == "win32":
+            _wire_nvidia_cuda_dlls()
+        has_cublas = importlib.util.find_spec("nvidia.cublas") is not None
+        has_cudnn = importlib.util.find_spec("nvidia.cudnn") is not None
+        has_cuda_wheels = has_cublas and has_cudnn
+
+    _HW_CACHE = {
+        "has_nvidia_gpu": has_nvidia,
+        "gpu_name": gpu_name,
+        "vram_mb": vram_mb,
+        "has_faster_whisper": has_faster_whisper,
+        "has_cuda_wheels": has_cuda_wheels,
+    }
+    return _HW_CACHE
+
+
+def pick_whisper_profile(hw=None):
+    """Choose the best Whisper model + device tier for the user's actual hardware."""
+    hw = hw or detect_hardware()
+    vram = hw.get("vram_mb", 0)
+    if hw.get("has_nvidia_gpu") and hw.get("has_cuda_wheels"):
+        if vram >= 5000:
+            return ("medium", "cuda", "float16")
+        if vram >= 2500:
+            return ("small", "cuda", "float16")
+        return ("base", "cuda", "float16")
+    return ("base", "cpu", "int8")
+
+
+def missing_whisper_packages(hw=None):
+    """Return missing optional packages needed for local Whisper on this hardware."""
+    hw = hw or detect_hardware()
+    missing = []
+    if not hw.get("has_faster_whisper"):
+        missing.append("faster-whisper")
+    if hw.get("has_nvidia_gpu") and not hw.get("has_cuda_wheels"):
+        missing.extend(["nvidia-cublas-cu12", "nvidia-cudnn-cu12"])
+    return missing
+
+
+def _wire_nvidia_cuda_dlls():
+    if sys.platform != "win32":
+        return
+    roots = []
+    try:
+        roots.extend(site.getsitepackages())
+    except Exception:
+        pass
+    try:
+        roots.append(site.getusersitepackages())
+    except Exception:
+        pass
+    for root in roots:
+        nv = os.path.join(root, "nvidia")
+        if not os.path.isdir(nv):
+            continue
+        for sub in os.listdir(nv):
+            bin_dir = os.path.join(nv, sub, "bin")
+            if os.path.isdir(bin_dir):
+                os.environ["PATH"] = bin_dir + os.pathsep + os.environ.get("PATH", "")
+                if hasattr(os, "add_dll_directory"):
+                    try:
+                        os.add_dll_directory(bin_dir)
+                    except Exception:
+                        pass
+
+
+def transcribe_whisper_local(np, chunks, rate, first, last, language, pre_roll=LIVE_PRE_ROLL_CHUNKS):
+    """Offline GPU/CPU transcription via faster-whisper (RTX CUDA float16 first)."""
+    _wire_nvidia_cuda_dlls()
+    from faster_whisper import WhisperModel
+
+    if last is not None:
+        chunks = chunks[: last + POST_ROLL_CHUNKS + 1]
+    if first is not None:
+        chunks = chunks[max(0, first - pre_roll) :]
+    audio = np.concatenate(chunks, axis=0).reshape(-1).astype(np.float32)
+    duration = round(len(audio) / float(rate), 2)
+
+    # Resample to 16 kHz mono float32 expected by Whisper (linear interpolation, zero extra deps)
+    if rate != 16000 and len(audio) > 1:
+        target_len = max(1, int(round(len(audio) * 16000.0 / float(rate))))
+        x_old = np.linspace(0.0, 1.0, num=len(audio), endpoint=False)
+        x_new = np.linspace(0.0, 1.0, num=target_len, endpoint=False)
+        audio = np.interp(x_new, x_old, audio).astype(np.float32)
+
+    if _WHISPER_CACHE["model"] is None:
+        primary = pick_whisper_profile()
+        candidates = [primary, ("base", "cpu", "int8"), ("tiny", "cpu", "int8")]
+        seen = set()
+        for name, dev, ctype in candidates:
+            if (name, dev, ctype) in seen:
+                continue
+            seen.add((name, dev, ctype))
+            for local_only in (True, False):
+                try:
+                    _WHISPER_CACHE["model"] = WhisperModel(
+                        name, device=dev, compute_type=ctype, local_files_only=local_only
+                    )
+                    _WHISPER_CACHE["backend"] = f"whisper-{name}-{dev}"
+                    break
+                except Exception:
+                    continue
+            if _WHISPER_CACHE["model"] is not None:
+                break
+    if _WHISPER_CACHE["model"] is None:
+        raise RuntimeError("local faster-whisper model not found in local cache")
+
+    lang = None
+    if language and str(language).lower() not in ("auto", "none"):
+        lang = str(language).split("-")[0].lower()
+
+    segments, _info = _WHISPER_CACHE["model"].transcribe(
+        audio,
+        language=lang,
+        beam_size=2,
+        vad_filter=True,
+        condition_on_previous_text=True,
+    )
+    text = " ".join(seg.text.strip() for seg in segments if seg.text.strip()).strip()
+    return text, duration, _WHISPER_CACHE["backend"]
+
+
 def transcribe_wav(speech_recognition, wav_io, language):
     """Send one WAV buffer to the speech service and return the raw text."""
     recognizer = speech_recognition.Recognizer()
@@ -448,13 +694,32 @@ def transcribe_wav(speech_recognition, wav_io, language):
 def _speculate_worker(np, sr, state, chunks, rate, first, last, language):
     """Transcribe a snapshot of the audio while the microphone keeps running."""
     try:
-        wav_io, duration = audio_to_wav(np, chunks, rate, first, last)
+        wav_io, duration = audio_to_wav(
+            np, chunks, rate, first, last, pre_roll=LIVE_PRE_ROLL_CHUNKS
+        )
         state["text"] = transcribe_wav(sr, wav_io, language)
         state["duration"] = duration
     except Exception as error:
         state["error"] = error
     finally:
         state["done"] = True
+
+
+def _live_preview_worker(np, sr, state, chunks, rate, first, last, language, custom_fixes, auto_fix):
+    """Stream an interim partial transcript without interrupting microphone capture."""
+    try:
+        wav_io, _dur = audio_to_wav(
+            np, chunks, rate, first, last, pre_roll=LIVE_PRE_ROLL_CHUNKS
+        )
+        raw = transcribe_wav(sr, wav_io, language)
+        if raw and not state.get("stopped"):
+            fixed = apply_fixes(raw, custom_fixes, auto_fix=auto_fix)
+            state["latest_partial"] = fixed
+            emit_progress({"phase": "recording", "partial": fixed})
+    except Exception:
+        pass
+    finally:
+        state["busy"] = False
 
 
 def record_and_transcribe(
@@ -465,6 +730,7 @@ def record_and_transcribe(
     input_device=None,
     sample_rate=None,
     auto_fix=True,
+    engine_mode="hybrid",
 ):
     try:
         import numpy as np  # noqa: F401 - local import: the doctor works without it
@@ -498,11 +764,13 @@ def record_and_transcribe(
     # cancelled}. It is only read after `done` is set, so no lock is needed.
     speculation = None
     speculation_count = 0
-    speculation_enabled = True
+    speculation_enabled = engine_mode != "whisper"
     last_speculation_at = 0.0
+    preview_state = {"busy": False, "latest_partial": "", "stopped": False}
+    last_preview_at = 0.0
+    last_telemetry_at = 0.0
 
     threading.Thread(target=_read_stdin, args=(stop_event,), daemon=True).start()
-    print("__STATUS_RECORDING__", flush=True)
 
     start_time = time.time()
     stream = None
@@ -511,6 +779,29 @@ def record_and_transcribe(
         device = resolve_input_device(sd, input_device)
         rates = (int(sample_rate),) if sample_rate else DEFAULT_SAMPLE_RATES
         stream, rate, block_size, chunks = open_input_stream(sd, device, rates)
+        # Pre-warm local RTX Whisper in background when engine_mode == "whisper"
+        # so the 2-4s model load overlaps with the user's speaking time!
+        if engine_mode == "whisper":
+            def _prewarm():
+                try:
+                    _wire_nvidia_cuda_dlls()
+                    from faster_whisper import WhisperModel
+                    if _WHISPER_CACHE["model"] is None:
+                        for nm, dv, ct in (("medium", "cuda", "float16"), ("base", "cpu", "int8")):
+                            try:
+                                _WHISPER_CACHE["model"] = WhisperModel(nm, device=dv, compute_type=ct, local_files_only=True)
+                                _WHISPER_CACHE["backend"] = f"whisper-{nm}-{dv}"
+                                break
+                            except Exception:
+                                continue
+                except Exception:
+                    pass
+            threading.Thread(target=_prewarm, daemon=True).start()
+
+        # Signal recording ONLY after the microphone stream is actually open,
+        # so the speaker's first syllable is never eaten by device startup lag.
+        print("__STATUS_RECORDING__", flush=True)
+        emit_progress({"phase": "recording", "ready": True, "rms": 0.0, "elapsed": 0.0})
 
         chunks_per_second = float(rate) / block_size
         max_silent_chunks = max(1, int(chunks_per_second * silence_seconds))
@@ -528,6 +819,8 @@ def record_and_transcribe(
         while not stop_event.is_set():
             if time.time() - start_time > timeout:
                 break
+            if not speech_detected and (time.time() - start_time) >= NO_SPEECH_GIVE_UP:
+                break
 
             try:
                 data = chunks.get(timeout=0.2)
@@ -544,7 +837,20 @@ def record_and_transcribe(
                 noise_floor = noise_floor * 0.9 + rms * 0.1
             elif not speech_detected:
                 noise_floor = noise_floor * 0.995 + rms * 0.005
-            threshold = max(0.008, min(SILENCE_THRESHOLD, noise_floor * 2.0))
+            threshold = max(0.006, min(SILENCE_THRESHOLD, noise_floor * 1.9))
+
+            now_ts = time.time()
+            if now_ts - last_telemetry_at >= 0.18:
+                last_telemetry_at = now_ts
+                norm_level = min(1.0, round(rms / 0.085, 3))
+                emit_progress(
+                    {
+                        "phase": "recording",
+                        "ready": True,
+                        "rms": norm_level,
+                        "elapsed": round(now_ts - start_time, 1),
+                    }
+                )
 
             if rms > threshold:
                 if not speech_detected:
@@ -553,6 +859,33 @@ def record_and_transcribe(
                 last_speech_index = len(recorded_chunks) - 1
                 speech_chunks += 1
                 silent_chunks = 0
+
+                # Live rolling partial preview every ~1.5s while actively speaking
+                if (
+                    engine_mode != "whisper"
+                    and not preview_state["busy"]
+                    and speech_chunks >= max(min_speech_chunks, int(chunks_per_second * 0.8))
+                    and (now_ts - last_preview_at) >= 1.5
+                ):
+                    preview_state["busy"] = True
+                    last_preview_at = now_ts
+                    snap = list(recorded_chunks)
+                    threading.Thread(
+                        target=_live_preview_worker,
+                        args=(
+                            np,
+                            sr,
+                            preview_state,
+                            snap,
+                            rate,
+                            first_speech_index,
+                            last_speech_index,
+                            lang_code,
+                            custom_fixes,
+                            auto_fix,
+                        ),
+                        daemon=True,
+                    ).start()
                 if speculation is not None:
                     # The speaker continued: the guess stopped mid-sentence, so
                     # it must never be inserted. Keep recording instead, and be
@@ -620,6 +953,9 @@ def record_and_transcribe(
                     ):
                         # The guess stops on a connector ("… and", "… في"): the
                         # speaker is almost certainly still mid-sentence.
+                        if speculation.get("text"):
+                            fixed_spec = apply_fixes(speculation["text"], custom_fixes, auto_fix=auto_fix)
+                            emit_progress({"phase": "recording", "partial": fixed_spec})
                         speculation["extended"] = True
                         speculation["accept_at"] = speculation.get(
                             "accept_at", max_silent_chunks
@@ -666,7 +1002,9 @@ def record_and_transcribe(
         )
         return
 
+    preview_state["stopped"] = True
     print("__STATUS_PROCESSING__", flush=True)
+    emit_progress({"phase": "processing", "partial": preview_state.get("latest_partial", "")})
 
     # When a guess finished and the speaker never continued, its text is the
     # final text: no second upload, and the wait after the last word is only
@@ -685,21 +1023,49 @@ def record_and_transcribe(
         speculation["cancelled"] = True
 
     try:
-        if accepted is not None:
+        backend_used = "google"
+        if engine_mode == "whisper":
+            raw_text, duration, backend_used = transcribe_whisper_local(
+                np, recorded_chunks, rate, first_speech_index, last_speech_index, lang_code
+            )
+            if not raw_text:
+                emit({"success": False, "error": "لم يتم التقاط صوت واضح", "code": "NO_SPEECH"})
+                return
+        elif accepted is not None:
             raw_text = accepted["text"]
             duration = accepted["duration"]
+            backend_used = "google-speculative"
         else:
             wav_io, duration = audio_to_wav(
-                np, recorded_chunks, rate, first_speech_index, last_speech_index
+                np,
+                recorded_chunks,
+                rate,
+                first_speech_index,
+                last_speech_index,
+                pre_roll=LIVE_PRE_ROLL_CHUNKS,
             )
-            raw_text = transcribe_wav(sr, wav_io, lang_code)
+            try:
+                raw_text = transcribe_wav(sr, wav_io, lang_code)
+            except Exception as cloud_err:
+                if engine_mode == "hybrid":
+                    # Seamless offline/GPU rescue via faster-whisper on RTX 5060!
+                    raw_text, duration, backend_used = transcribe_whisper_local(
+                        np, recorded_chunks, rate, first_speech_index, last_speech_index, lang_code
+                    )
+                    if not raw_text:
+                        raise cloud_err
+                else:
+                    raise cloud_err
+        fixed_final = apply_fixes(raw_text, custom_fixes, auto_fix=auto_fix)
+        emit_progress({"phase": "processing", "partial": fixed_final})
         emit(
             {
                 "success": True,
-                "text": apply_fixes(raw_text, custom_fixes, auto_fix=auto_fix),
+                "text": fixed_final,
                 "raw_text": raw_text,
                 "duration": duration,
                 "language": lang_code,
+                "backend": backend_used,
             }
         )
     except sr.UnknownValueError:
@@ -764,6 +1130,13 @@ def doctor(input_device=None):
         "executable": sys.executable,
         "platform": sys.platform,
     }
+    try:
+        hw = detect_hardware()
+        info["hardware"] = hw
+        info["recommended_whisper"] = list(pick_whisper_profile(hw))
+        info["missing_whisper"] = missing_whisper_packages(hw)
+    except Exception:
+        pass
 
     if broken:
         info["import_errors"] = broken
@@ -811,6 +1184,12 @@ def main(argv=None):
     parser.add_argument("--device", type=str, default="", help="input device index or name")
     parser.add_argument("--sample-rate", type=int, default=0, help="force one sample rate")
     parser.add_argument("--no-auto-fix", action="store_true", help="keep the raw transcription")
+    parser.add_argument(
+        "--engine",
+        choices=["hybrid", "whisper", "google"],
+        default="hybrid",
+        help="hybrid (Google live + RTX Whisper fallback), whisper (100%% local GPU/CPU), or google",
+    )
     parser.add_argument("--custom-fixes-json", type=str, default="")
     parser.add_argument("--text", type=str, default="", help="text for --action fix")
 
@@ -832,6 +1211,7 @@ def main(argv=None):
             input_device=args.device or None,
             sample_rate=args.sample_rate or None,
             auto_fix=not args.no_auto_fix,
+            engine_mode=args.engine,
         )
     elif args.action == "doctor":
         doctor(input_device=args.device or None)

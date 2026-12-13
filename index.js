@@ -12,6 +12,8 @@ const ENGINE = path.join(HERE, "scripts", "engine.py");
 
 const JSON_START = "__JSON_START__";
 const JSON_END = "__JSON_END__";
+const PROGRESS_START = "__PROGRESS_START__";
+const PROGRESS_END = "__PROGRESS_END__";
 
 /** Python packages the engine needs, in pip spelling. */
 const PIP_PACKAGES = ["SpeechRecognition", "sounddevice", "numpy"];
@@ -29,10 +31,15 @@ const READY_TTL_MS = 5 * 60 * 1000;
 const WATCHDOG_GRACE_SECONDS = 40;
 
 /** Maximum time allowed for the contextual correction model call. */
-const CORRECTION_TIMEOUT_MS = 8000;
+const CORRECTION_TIMEOUT_MS = 3500;
 
-/** Correction runs through the host application's own model API — no keys. */
+/** Correction prefers the focused session, then configured or lightweight default model. */
 const DEFAULT_CORRECTION_MODEL = { providerID: "opencode", id: "hy4-flash-free" };
+
+function pickFallbackCorrectionModel(configured) {
+  if (configured) return configured;
+  return DEFAULT_CORRECTION_MODEL;
+}
 
 const PEP668_RE = /externally-managed-environment|EXTERNALLY-MANAGED/i;
 const PIP_MISSING_RE = /No module named pip|pip is not installed|ensurepip is not available/i;
@@ -90,17 +97,29 @@ export const Voice = Rpc.define({
           language: { type: "string" },
           silence: { type: "number" },
           timeout: { type: "number" },
+          engineMode: { type: "string" },
+          contextBefore: { type: "string" },
           // The focused session lets correction run through its transient
           // generation, which uses the same host model and allowance as chat.
           sessionID: { type: "string" },
         },
       },
-      output: TRANSCRIBE_OUTPUT,
+      output: {
+        ...TRANSCRIBE_OUTPUT,
+        properties: {
+          ...TRANSCRIBE_OUTPUT.properties,
+          backend: { type: "string" },
+        },
+      },
     },
     correct: {
       input: {
         type: "object",
-        properties: { text: { type: "string" }, sessionID: { type: "string" } },
+        properties: {
+          text: { type: "string" },
+          sessionID: { type: "string" },
+          contextBefore: { type: "string" },
+        },
         required: ["text"],
       },
       output: {
@@ -125,6 +144,7 @@ export const Voice = Rpc.define({
           recording: { type: "boolean" },
           phase: { type: "string" },
           sessions: { type: "object" },
+          details: { type: "object" },
         },
         required: ["recording"],
       },
@@ -641,9 +661,9 @@ export default Plugin.define({
      * speaker's dialect, or inventing content. English-origin words are written
      * in Latin script. Any failure simply returns the engine's own text.
      */
-    const correctText = async (text, sessionID) => {
+    const correctText = async (text, sessionID, contextBefore = "") => {
       if (!contextCorrection || !text) return text;
-      const prompt = buildCorrectionPrompt(text, customFixes);
+      const prompt = buildCorrectionPrompt(text, customFixes, contextBefore);
       let raw = "";
 
       // Preferred: the focused session's transient generation. It uses the
@@ -677,7 +697,7 @@ export default Plugin.define({
             const answer = await withTimeout(
               generate({
                 prompt,
-                model: correctionModel ?? DEFAULT_CORRECTION_MODEL,
+                model: pickFallbackCorrectionModel(correctionModel),
               }),
               CORRECTION_TIMEOUT_MS,
             );
@@ -712,6 +732,31 @@ export default Plugin.define({
       if (!ready.ok) {
         return { text: "", error: ready.error || "the voice dependencies are not installed" };
       }
+      // If the user explicitly picked Local Whisper mode, auto-install any missing
+      // hardware-matched packages (faster-whisper + CUDA wheels if NVIDIA GPU exists).
+      const requestedMode =
+        typeof request.engineMode === "string" &&
+        ["hybrid", "whisper", "google"].includes(request.engineMode)
+          ? request.engineMode
+          : typeof options.engineMode === "string" &&
+              ["hybrid", "whisper", "google"].includes(options.engineMode)
+            ? options.engineMode
+            : "hybrid";
+      if (requestedMode === "whisper" && resolvedExe) {
+        try {
+          const doc = await spawnCapture(resolvedExe, doctorArgs(), { timeout: 30_000 });
+          const parsedDoc = parseEngineOutput(doc.stdout);
+          const missingW = Array.isArray(parsedDoc?.missing_whisper) ? parsedDoc.missing_whisper : [];
+          if (missingW.length > 0) {
+            const wInstall = await installDeps(resolvedExe, missingW);
+            if (!wInstall.ok) {
+              return { text: "", error: wInstall.error || "could not install local Whisper packages" };
+            }
+          }
+        } catch {
+          /* non-fatal: engine.py falls back gracefully if packages unavailable */
+        }
+      }
       // A second call may have started while the dependency check was running.
       if (activeBySession.has(key)) return { text: "", error: "a recording is already in progress" };
 
@@ -723,6 +768,17 @@ export default Plugin.define({
         const silence = numberOption(request.silence, defaultSilence, 0.3, 10);
         const timeout = numberOption(request.timeout, defaultTimeout, 5, 300);
 
+        const engineMode =
+          typeof request.engineMode === "string" &&
+          ["hybrid", "whisper", "google"].includes(request.engineMode)
+            ? request.engineMode
+            : typeof options.engineMode === "string" &&
+                ["hybrid", "whisper", "google"].includes(options.engineMode)
+              ? options.engineMode
+              : "hybrid";
+        const contextBefore =
+          typeof request.contextBefore === "string" ? request.contextBefore.slice(-220) : "";
+
         const args = [
           ENGINE,
           "--action",
@@ -733,6 +789,8 @@ export default Plugin.define({
           String(silence),
           "--timeout",
           String(timeout),
+          "--engine",
+          engineMode,
         ];
         if (inputDevice) args.push("--device", inputDevice);
         if (sampleRate > 0) args.push("--sample-rate", String(sampleRate));
@@ -766,7 +824,15 @@ export default Plugin.define({
             stdio: ["pipe", "pipe", "pipe"],
             env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" },
           });
-          entry = { child, phase: "recording" };
+          entry = {
+            child,
+            phase: "recording",
+            ready: false,
+            rms: 0,
+            elapsed: 0,
+            partial: "",
+            engineMode,
+          };
           activeBySession.set(key, entry);
 
           // A hung network request must not poison the plugin forever: without
@@ -789,13 +855,35 @@ export default Plugin.define({
           let stdout = "";
           let stderr = "";
 
+          let progressCursor = 0;
           child.stdout?.on("data", (chunk) => {
             stdout += chunk.toString("utf8");
-            // The engine streams progress markers before the JSON result, so
-            // the pill can say "transcribing" while the network call runs.
-            // Matching on the accumulated text avoids false negatives when a
-            // marker is split across two chunks.
+            if (stdout.includes("__STATUS_RECORDING__") && entry) entry.ready = true;
             if (stdout.includes("__STATUS_PROCESSING__") && entry) entry.phase = "processing";
+
+            // Parse streaming __PROGRESS_START__{...}__PROGRESS_END__ telemetry frames
+            while (true) {
+              const pStart = stdout.indexOf(PROGRESS_START, progressCursor);
+              if (pStart === -1) break;
+              const pEnd = stdout.indexOf(PROGRESS_END, pStart + PROGRESS_START.length);
+              if (pEnd === -1) break;
+              const rawFrame = stdout.slice(pStart + PROGRESS_START.length, pEnd);
+              progressCursor = pEnd + PROGRESS_END.length;
+              if (entry) {
+                try {
+                  const frame = JSON.parse(rawFrame);
+                  if (typeof frame.phase === "string") entry.phase = frame.phase;
+                  if (typeof frame.ready === "boolean") entry.ready = frame.ready;
+                  if (typeof frame.rms === "number") entry.rms = frame.rms;
+                  if (typeof frame.elapsed === "number") entry.elapsed = frame.elapsed;
+                  if (typeof frame.partial === "string" && frame.partial.trim()) {
+                    entry.partial = frame.partial.trim();
+                  }
+                } catch {
+                  /* ignore malformed partial frame */
+                }
+              }
+            }
           });
           child.stderr?.on("data", (chunk) => {
             stderr += chunk.toString("utf8");
@@ -851,12 +939,17 @@ export default Plugin.define({
               }
 
               const original = typeof parsed.text === "string" ? parsed.text : "";
-              const corrected = await correctText(original, request.sessionID);
+              if (entry) {
+                entry.phase = "processing";
+                if (original) entry.partial = original;
+              }
+              const corrected = await correctText(original, request.sessionID, contextBefore);
               finish({
                 text: corrected,
                 raw: parsed.raw_text ?? "",
                 duration: parsed.duration ?? 0,
                 language: parsed.language ?? language,
+                backend: parsed.backend ?? engineMode,
               });
               return;
             }
@@ -898,6 +991,7 @@ export default Plugin.define({
           text: await correctText(
             typeof input?.text === "string" ? input.text : "",
             typeof input?.sessionID === "string" ? input.sessionID : undefined,
+            typeof input?.contextBefore === "string" ? input.contextBefore : "",
           ),
         }),
         stop: async (input) => {
@@ -916,11 +1010,24 @@ export default Plugin.define({
         },
         status: async () => {
           const sessions = {};
-          for (const [id, item] of activeBySession) sessions[id] = item.phase || "recording";
+          const details = {};
+          for (const [id, item] of activeBySession) {
+            const ph = item.phase || "recording";
+            sessions[id] = ph;
+            details[id] = {
+              phase: ph,
+              ready: Boolean(item.ready),
+              rms: Number(item.rms ?? 0),
+              elapsed: Number(item.elapsed ?? 0),
+              partial: String(item.partial ?? ""),
+              engineMode: String(item.engineMode ?? "hybrid"),
+            };
+          }
           return {
             recording: activeBySession.size > 0,
             phase: [...activeBySession.values()][0]?.phase || "idle",
             sessions,
+            details,
           };
         },
       });
